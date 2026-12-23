@@ -54,6 +54,7 @@ module Electra
     def load: () -> Value
     def store: (untyped value) -> self
     def component: (Integer | Symbol index) -> Value
+    def swizzle: (Symbol | String components) -> Value
   end
 
   class Function
@@ -67,7 +68,7 @@ module Electra
     def sampled_image_2d: (?set: Integer, ?binding: Integer) -> Value
     def uniform_buffer: (*type_description types, ?set: Integer, ?binding: Integer, offsets: Array[Integer]) -> Value
     def push_constant: (*type_description types, offsets: Array[Integer]) -> Value
-    def member: (Value buffer, Integer index) -> Value
+    def member: (Value variable, Integer | Value index) -> Value
     def constant: (untyped item, ?type_description? type) -> Value
     def value: (untyped item, ?type_description? expected) -> Value
     def construct: (type_description description, *untyped items) -> Value
@@ -91,6 +92,11 @@ module Electra
     def logical_and: (untyped left, untyped right) -> Value
     def logical_or: (untyped left, untyped right) -> Value
     def logical_not: (untyped item) -> Value
+    def any: (untyped item) -> Value
+    def all: (untyped item) -> Value
+    def dfdx: (untyped item) -> Value
+    def dfdy: (untyped item) -> Value
+    def fwidth: (untyped item) -> Value
     def select: (untyped condition, untyped yes, untyped no) -> Value
     def if_else: (untyped condition, branch yes, ?branch? no) -> Value?
     def discard: () -> nil

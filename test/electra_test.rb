@@ -165,6 +165,31 @@ class ElectraTest < Minitest::Test
     end
   end
 
+  def test_ui_operations_reject_invalid_operands
+    mod = Electra::Module.new
+    mod.vertex_shader do |f|
+      position = f.input(:vec3, location: 0)
+      index = f.input(:int, location: 1)
+      block = f.push_constant(mod.array(:vec4, 4, stride: 16), offsets: [0])
+      array = f.member(block, 0)
+      assert_equal [:float, 2], [position.swizzle(:zx).type.element.kind, position.swizzle(:zx).type.length]
+      %i[xw x xyzxy q].each { |name| assert_raises(Electra::Error) { position.swizzle(name) } }
+      assert_raises(Electra::Error) { index.swizzle(:xx) }
+      assert_raises(Electra::Error) { f.member(array, 4) }
+      assert_raises(Electra::Error) { f.member(array, position) }
+      assert_raises(Electra::Error) { f.member(block, index) }
+      assert_raises(Electra::Error) { f.member(position, 0) }
+      assert_raises(Electra::Error) { f.construct(:vec4, position) }
+      assert_raises(Electra::Error) { f.construct(:vec4, position, index) }
+      assert_raises(Electra::Error) { f.construct(:vec3, position) }
+      assert_raises(Electra::Error) { f.fwidth(position) }
+      assert_raises(Electra::Error) { f.any(position) }
+      assert_raises(Electra::Error) { f.ext(:sin, index) }
+      assert_raises(Electra::Error) { f.ext(:cross, position.swizzle(:xy), [1, 2]) }
+      assert_raises(Electra::Error) { f.ext(:unpack_unorm4x8, index) }
+    end
+  end
+
   def test_deterministic_binary_mutation_fuzz
     original = Electra::ExampleShaders.text_fragment
     random = Random.new(3418)

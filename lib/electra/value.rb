@@ -35,5 +35,16 @@ module Electra
       raise Error, "component index out of bounds" unless type.kind == :vector && index.is_a?(Integer) && index.between?(0, type.length - 1)
       function.result("OpCompositeExtract", type.element, load.id, index)
     end
+
+    # @param components [Symbol] two to four rgba/xyzw components, such as :xy or :bgra
+    # @return [Value] vector with the selected components in that order
+    def swizzle(components)
+      raise Error, "swizzle needs a function-local value" unless function
+      indices = components.to_s.each_char.map { |name| "xyzw".index(name) || "rgba".index(name) }
+      valid = type.kind == :vector && indices.length.between?(2, 4) && indices.all? { |index| index && index < type.length }
+      raise Error, "invalid swizzle #{components}" unless valid
+      vector = load
+      function.result("OpVectorShuffle", [:vector, type.element, indices.length], vector.id, vector.id, *indices)
+    end
   end
 end

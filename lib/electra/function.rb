@@ -3,6 +3,21 @@
 module Electra
   # Small typed DSL for vertex and fragment shaders, not a general compiler.
   class Function
+    # GLSL.std.450 names by operand kind (float, int, uint) and operand count.
+    GLSL_OPERATIONS = {
+      round: [["Round"], 1], trunc: [["Trunc"], 1], abs: [["FAbs", "SAbs"], 1], sign: [["FSign", "SSign"], 1],
+      floor: [["Floor"], 1], ceil: [["Ceil"], 1], fract: [["Fract"], 1],
+      radians: [["Radians"], 1], degrees: [["Degrees"], 1], sin: [["Sin"], 1], cos: [["Cos"], 1], tan: [["Tan"], 1],
+      asin: [["Asin"], 1], acos: [["Acos"], 1], atan: [["Atan"], 1], atan2: [["Atan2"], 2],
+      pow: [["Pow"], 2], exp: [["Exp"], 1], log: [["Log"], 1], exp2: [["Exp2"], 1], log2: [["Log2"], 1],
+      sqrt: [["Sqrt"], 1], inverse_sqrt: [["InverseSqrt"], 1],
+      min: [["FMin", "SMin", "UMin"], 2], max: [["FMax", "SMax", "UMax"], 2], clamp: [["FClamp", "SClamp", "UClamp"], 3],
+      mix: [["FMix"], 3], step: [["Step"], 2], smoothstep: [["SmoothStep"], 3],
+      length: [["Length"], 1], distance: [["Distance"], 2], cross: [["Cross"], 2], normalize: [["Normalize"], 1],
+      reflect: [["Reflect"], 2], unpack_unorm4x8: [[nil, nil, "UnpackUnorm4x8"], 1]
+    }.freeze
+    private_constant :GLSL_OPERATIONS
+
     attr_reader :owner, :id, :interfaces, :stage
 
     def initialize(owner, stage)
@@ -46,16 +61,26 @@ module Electra
       @push_constant
     end
 
-    # @return [Value] struct-member pointer; loads automatically in expressions
-    def member(buffer, index)
-      raise Error, "expected a struct variable" unless buffer.is_a?(Value) && buffer.storage && buffer.type.kind == :struct
-      owner.identifier(buffer)
-      raise Error, "buffer belongs to another function" unless buffer.function.equal?(self)
-      raise Error, "member out of bounds" unless index.is_a?(Integer) && index.between?(0, buffer.type.members.length - 1)
-      type = buffer.type.members[index]
-      pointer = owner.type([:pointer, buffer.storage, type])
-      access = result("OpAccessChain", pointer, buffer.id, constant(index, :int).id)
-      Value.new(owner, self, type, access.id, buffer.storage)
+    # @param index [Integer, Value] constant, or an int/uint value for arrays and matrices
+    # @return [Value] pointer to a struct member, array element or matrix column; loads automatically in expressions
+    def member(variable, index)
+      raise Error, "expected a struct, array or matrix variable" unless variable.is_a?(Value) && variable.storage && %i[struct array matrix].include?(variable.type.kind)
+      owner.identifier(variable)
+      raise Error, "variable belongs to another function" unless variable.function.equal?(self)
+      struct = variable.type.kind == :struct
+      if index.is_a?(Value) && !struct
+        type = variable.type.element
+        index = value(index)
+        raise Error, "dynamic index must be an int or uint scalar" unless %i[int uint].include?(index.type.kind)
+      else
+        length = struct ? variable.type.members.length : variable.type.length
+        raise Error, "member out of bounds" unless index.is_a?(Integer) && index.between?(0, length - 1)
+        type = struct ? variable.type.members[index] : variable.type.element
+        index = constant(index, :int)
+      end
+      pointer = owner.type([:pointer, variable.storage, type])
+      access = result("OpAccessChain", pointer, variable.id, index.id)
+      Value.new(owner, self, type, access.id, variable.storage)
     end
 
     # @return [Value] typed constant; infer float/int/bool or float vector if omitted
@@ -73,6 +98,7 @@ module Electra
 
     def value(item, expected = nil)
       expected = owner.type(expected) if expected
+      item = Array.new(expected.length, item) if expected&.kind == :vector && (item.is_a?(Numeric) || item == true || item == false)
       item = constant(item, expected) unless item.is_a?(Value)
       owner.identifier(item)
       raise Error, "value belongs to another function" if item.function && !item.function.equal?(self)
@@ -80,10 +106,17 @@ module Electra
       item.load
     end
 
+    # Vectors also accept shorter vectors, as in construct(:vec4, rgb, 1.0).
     # @return [Value] composite assembled from typed component values
     def construct(description, *items)
       type = owner.type(description)
       raise Error, "construct supports vectors, matrices, arrays and structs" unless %i[vector matrix array struct].include?(type.kind)
+      if type.kind == :vector
+        items = items.map { |item| item.is_a?(Value) ? value(item) : value(item, type.element) }
+        raise Error, "vector components must be #{type.element.kind}" unless items.all? { |item| %i[vector float int uint bool].include?(item.type.kind) && item.type.scalar.id == type.element.id }
+        raise Error, "wrong composite element count" unless items.length > 1 && items.sum { |item| item.type.length || 1 } == type.length
+        return result("OpCompositeConstruct", type, *items.map(&:id))
+      end
       expected = type.kind == :struct ? type.members.length : type.length
       raise Error, "wrong composite element count" unless items.length == expected
       components = items.each_with_index.map { |item, index| value(item, type.kind == :struct ? type.members[index] : type.element).id }
@@ -201,6 +234,18 @@ module Electra
       result("OpLogicalNot", item.type, item.id)
     end
 
+    # @return [Value] scalar bool, true when any component is true
+    def any(item) = reduce_bool("OpAny", item)
+    # @return [Value] scalar bool, true when every component is true
+    def all(item) = reduce_bool("OpAll", item)
+
+    # @return [Value] change of a float scalar/vector to the next pixel in x
+    def dfdx(item) = derivative("OpDPdx", item)
+    # @return [Value] change of a float scalar/vector to the next pixel in y
+    def dfdy(item) = derivative("OpDPdy", item)
+    # @return [Value] abs(dfdx) + abs(dfdy), the usual antialiasing width of an edge
+    def fwidth(item) = derivative("OpFwidth", item)
+
     def select(condition, yes, no)
       condition = value(condition)
       yes = value(yes)
@@ -252,16 +297,17 @@ module Electra
 
     # GLSL.std.450 operations needed for UI gradients, clipping and transforms.
     def ext(operation, *items)
-      names = {round: "Round", abs: "FAbs", floor: "Floor", ceil: "Ceil", fract: "Fract", sin: "Sin", cos: "Cos", pow: "Pow", exp: "Exp", log: "Log", sqrt: "Sqrt", inverse_sqrt: "InverseSqrt", min: "FMin", max: "FMax", clamp: "FClamp", mix: "FMix", step: "Step", smoothstep: "SmoothStep", length: "Length", normalize: "Normalize"}
-      arities = {pow: 2, min: 2, max: 2, clamp: 3, mix: 3, step: 2, smoothstep: 3}
-      name = names[operation] or raise Error, "unknown GLSL operation #{operation}"
-      opcode = GLSL_INSTRUCTIONS.fetch(name)
-      raise Error, "wrong GLSL operand count" unless items.length == arities.fetch(operation, 1)
+      names, arity = GLSL_OPERATIONS[operation] || raise(Error, "unknown GLSL operation #{operation}")
+      raise Error, "wrong GLSL operand count" unless items.length == arity
       first = value(items.first)
-      raise Error, "GLSL operation requires float scalar/vector" unless first.type.scalar.kind == :float
+      kind = %i[float int uint].index(first.type.scalar.kind)
+      name = names[kind] if kind
+      raise Error, "GLSL operation #{operation} does not accept #{first.type.scalar.kind} operands" unless name
+      raise Error, "cross requires vec3" if operation == :cross && first.type.length != 3
+      raise Error, "unpack_unorm4x8 requires a uint scalar" if operation == :unpack_unorm4x8 && first.type.kind != :uint
       operands = [first, *items.drop(1).map { |item| value(item, first.type) }]
-      type = operation == :length ? owner.type(:float) : first.type
-      result("OpExtInst", type, owner.import("GLSL.std.450"), opcode, *operands.map(&:id))
+      type = {length: :float, distance: :float, unpack_unorm4x8: :vec4}.fetch(operation, first.type)
+      result("OpExtInst", type, owner.import("GLSL.std.450"), GLSL_INSTRUCTIONS.fetch(name), *operands.map(&:id))
     end
 
     def emit(opcode, *operands)
@@ -368,6 +414,19 @@ module Electra
       end
       type = left.type.kind == :vector ? owner.type([:vector, :bool, left.type.length]) : owner.type(:bool)
       result("Op#{prefix}#{endings.fetch(operation)}", type, left.id, right.id)
+    end
+
+    def derivative(opcode, item)
+      raise Error, "derivatives are fragment-only" unless stage == :Fragment
+      item = value(item)
+      raise Error, "derivatives require a float scalar or vector" unless item.type.scalar.kind == :float
+      result(opcode, item.type, item.id)
+    end
+
+    def reduce_bool(opcode, item)
+      item = value(item)
+      raise Error, "expected a boolean vector" unless item.type.kind == :vector && item.type.element.kind == :bool
+      result(opcode, owner.type(:bool), item.id)
     end
 
     def logical(opcode, left, right)

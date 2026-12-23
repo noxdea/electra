@@ -149,4 +149,54 @@ class SPIRVConformanceTest < Minitest::Test
     mod.fragment_shader("fragment") { |f| f.output(:vec4, location: 0).store(f.constant([1, 1, 1, 1])) }
     validate(mod.to_binary)
   end
+
+  def test_antialiased_rounded_rectangle_with_gradient
+    mod = Electra::Module.new
+    mod.fragment_shader do |f|
+      position = f.input(:vec4, location: 0).swizzle(:xy)
+      style = f.input(:uint, location: 1, flat: true)
+      push = f.push_constant(mod.array(:vec4, 4, stride: 16), :vec2, :float, offsets: [0, 64, 72])
+      radius = f.member(push, 2).load
+      corner = f.add(f.sub(f.ext(:abs, position), f.member(push, 1)), f.splat(radius, 2))
+      inside = f.ext(:min, f.ext(:max, corner.component(:x), corner.component(:y)), 0.0)
+      distance = f.sub(f.add(f.ext(:length, f.ext(:max, corner, 0.0)), inside), radius)
+      coverage = f.sub(1.0, f.ext(:smoothstep, f.negate(f.fwidth(distance)), f.fwidth(distance), distance))
+      stops = f.member(push, 0)
+      stop = f.ext(:min, style, 2)
+      color = f.ext(:mix, f.member(stops, stop), f.member(stops, f.add(stop, 1)), f.splat(f.ext(:fract, position.component(:x))))
+      f.discard_if(f.any(f.less_than(f.construct(:vec2, coverage, color.component(:a)), 0.01)))
+      f.output(:vec4, location: 0).store(f.construct(:vec4, f.mul(color.swizzle(:bgr), coverage), coverage))
+    end
+    validate(mod.to_binary)
+  end
+
+  def test_every_glsl_operation_derivative_and_index
+    mod = Electra::Module.new
+    mod.fragment_shader do |f|
+      buffer = f.uniform_buffer(:mat4, offsets: [0])
+      mod.member_decorate(buffer.type, 0, :ColMajor)
+      mod.member_decorate(buffer.type, 0, :MatrixStride, 16)
+      column = f.input(:uint, location: 1, flat: true)
+      f.member(f.member(buffer, 0), column).component(:w)
+      f.member(f.member(buffer, 0), 3).load
+      %i[float vec2 vec3 vec4].each_with_index do |type, index|
+        input = f.input(type, location: 2 + index)
+        %i[round trunc abs sign floor ceil fract radians degrees sin cos tan asin acos atan exp log exp2 log2 sqrt inverse_sqrt length normalize].each { |name| f.ext(name, input) }
+        %i[atan2 pow min max step distance reflect].each { |name| f.ext(name, input, 0.5) }
+        %i[clamp mix smoothstep].each { |name| f.ext(name, input, 0.0, 1.0) }
+        %i[dfdx dfdy fwidth].each { |name| f.public_send(name, input) }
+        f.ext(:cross, input, input) if type == :vec3
+      end
+      %i[int uint ivec3 uvec3].each_with_index do |type, index|
+        input = f.input(type, location: 6 + index, flat: true)
+        %i[min max].each { |name| f.ext(name, input, 3) }
+        f.ext(:clamp, input, 1, 9)
+        f.mul(f.add(input, 1), 2)
+        %i[abs sign].each { |name| f.ext(name, input) } unless %i[uint uvec3].include?(type)
+      end
+      f.any(f.all(f.constant([true, false], :bvec2)).then { |all| f.splat(all, 2) })
+      f.output(:vec4, location: 0).store(f.ext(:unpack_unorm4x8, column))
+    end
+    validate(mod.to_binary)
+  end
 end

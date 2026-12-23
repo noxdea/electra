@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `dfdx`, `dfdy`, and `fwidth` for antialiased shapes.
+- Add `Value#swizzle`, shorter vectors in `construct`, and scalar literals that apply to every vector component.
+- Index arrays and matrices with `member`, by constant or by `:int`/`:uint` value.
+- Add `any`, `all`, integer `min`/`max`/`clamp`/`abs`/`sign`, packed-color unpacking, and more GLSL.std.450 operations.
 - Read and write `OpSwitch` literals with the type of the selector, including negative and 64-bit values.
 - Support 8-bit integer constants, and sign-extend negative 16-bit constants as SPIR-V requires.
 - Speed up building and disassembly by looking up enumerants by value.

@@ -106,22 +106,39 @@ raise "round trip failed" unless Electra.assemble(Electra.disassemble(binary)) =
 
 Scalar types are `:bool`, `:int`, `:uint`, and `:float` (32-bit numbers). Vectors are `:vec2`–`:vec4`, `:ivecN`, `:uvecN`, and `:bvecN`. Matrices `:mat2`–`:mat4` and `:matCxR` are column-major floating-point matrices. `mod.array(type, count, stride:)` and `mod.struct(*types, offsets:, block:)` expose explicit aggregate layout. Struct and matrix constants use nested arrays, one array per column.
 
-Types are structurally interned; constants are interned by type and exact bit pattern, including negative zero. `f.constant(value, type)` creates a typed constant. Numeric literals passed alongside a typed operand use its type; use `1.0` for an inferred float and `1` for an inferred signed integer.
+Types are structurally interned; constants are interned by type and exact bit pattern, including negative zero. `f.constant(value, type)` creates a typed constant. Numeric literals passed alongside a typed operand use its type; use `1.0` for an inferred float and `1` for an inferred signed integer. A scalar literal used with a vector operand applies to every component.
 
 | Operation | API |
 | --- | --- |
 | Inputs/outputs | `input(type, location:)`, `output(type, location:)`; alternatively `builtin: :Position` / `:VertexIndex`; input `flat: true` |
-| Components/composites | `value.component(:r)` / `component(0)`, `construct(type, *components)`, `splat(scalar, count = 4)` |
+| Components/composites | `value.component(:r)` / `component(0)`, `value.swizzle(:xy)`, `construct(type, *components)` (vectors also accept shorter vectors), `splat(scalar, count = 4)` |
+| Indexing | `member(variable, index)` for struct members, array elements, and matrix columns; arrays and matrices also accept an `:int` or `:uint` value |
 | Arithmetic | `add`, `sub`, `mul`, `div`, `mod`, `negate`; scalar/vector numeric types |
 | Matrices | `mul` selects matrix×matrix, matrix×vector, vector×matrix, or scalar multiplication; `transpose`, `dot` |
 | Conversion | `convert(value, type)` for numeric scalar/vector conversion; int/uint conversion is bit-preserving |
 | Comparison | `equal`, `not_equal`, `less_than`, `less_equal`, `greater_than`, `greater_equal` |
-| Boolean/selection | `logical_and`, `logical_or`, `logical_not`, `select(condition, yes, no)` |
+| Boolean/selection | `logical_and`, `logical_or`, `logical_not`, `any`, `all`, `select(condition, yes, no)` |
+| Derivatives | `dfdx`, `dfdy`, `fwidth`; fragments only |
 | Texture | `sampled_image_2d(set:, binding:)`, `sample(texture, uv, lod: nil)`; explicit LOD required outside fragments |
 | Control flow | `if_else(condition, then_callback, else_callback = nil)`, `discard`, `discard_if`, `return_void` |
-| GLSL.std.450 | `ext(:clamp, value, lower, upper)`, plus round/abs/floor/ceil/fract/sin/cos/pow/exp/log/sqrt/inverse_sqrt/min/max/mix/step/smoothstep/length/normalize |
+| GLSL.std.450 | `ext(:clamp, value, lower, upper)`, plus min/max/abs/sign for float and integer operands, and round/trunc/floor/ceil/fract/radians/degrees/sin/cos/tan/asin/acos/atan/atan2/pow/exp/log/exp2/log2/sqrt/inverse_sqrt/mix/step/smoothstep/length/distance/cross/normalize/reflect |
+| Packed colors | `ext(:unpack_unorm4x8, value)` turns a `:uint` into a `:vec4` |
 
 Inputs and descriptors load automatically when consumed; output variables use `store`. Types and values cannot cross module boundaries, and function-local values cannot cross function boundaries. Integer fragment inputs should be declared `flat: true` as required by Vulkan.
+
+### Antialiased shapes
+
+`fwidth` gives the width of one pixel in the units of a distance field, which is
+enough to draw a smooth edge at any scale:
+
+```ruby
+position = f.input(:vec2, location: 0)
+color = f.input(:vec4, location: 1)
+distance = f.sub(f.ext(:length, position), 1.0)
+width = f.fwidth(distance)
+coverage = f.sub(1.0, f.ext(:smoothstep, f.negate(width), width, distance))
+f.output(:vec4, location: 0).store(f.construct(:vec4, color.swizzle(:rgb), f.mul(color.component(:a), coverage)))
+```
 
 ### Structured control flow
 
