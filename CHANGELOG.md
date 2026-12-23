@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-24
 
 - Add `dfdx`, `dfdy`, and `fwidth` for antialiased shapes.
 - Add `Value#swizzle`, shorter vectors in `construct`, and scalar literals that apply to every vector component.
