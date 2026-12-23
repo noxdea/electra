@@ -10,6 +10,10 @@ module Electra
     MAGIC = 0x07230203
     # Universal maximum ID bound from the SPIR-V specification.
     MAX_BOUND = 0x3fffff
+    # Enumerant names and parameters by value; the first name of an aliased value wins.
+    ENUMERANTS = OPERAND_KINDS.select { |_, (category, _)| %w[ValueEnum BitEnum].include?(category) }.transform_values do |_, entries|
+      entries.each_with_object({}) { |(name, (number, parameters)), result| result[number] ||= [name, parameters].freeze }.freeze
+    end.freeze
     module_function
 
     def word(value)
@@ -182,17 +186,18 @@ module Electra
                   tokens << "%#{number}"
                 end
               elsif ["ValueEnum", "BitEnum"].include?(category)
-                selected = if category == "BitEnum" && number != 0
-                  entries.select { |_, (value, _)| value != 0 && (number & value) == value }
+                if (enumerant = ENUMERANTS.fetch(kind)[number])
+                  tokens << enumerant[0]
+                  walk.call(enumerant[1]) unless enumerant[1].empty?
                 else
-                  entries.select { |_, (value, _)| value == number }.first(1).to_h
-                end
-                matched = selected.values.reduce(0) { |mask, (value, _)| mask | value }
-                if selected.empty? || matched != number
-                  tokens << number.to_s
-                else
-                  tokens << selected.keys.join("|")
-                  selected.each_value { |_, parameters| walk.call(parameters) }
+                  selected = category == "BitEnum" ? entries.select { |_, (value, _)| value != 0 && (number & value) == value } : {}
+                  matched = selected.values.reduce(0) { |mask, (value, _)| mask | value }
+                  if selected.empty? || matched != number
+                    tokens << number.to_s
+                  else
+                    tokens << selected.keys.join("|")
+                    selected.each_value { |_, parameters| walk.call(parameters) }
+                  end
                 end
               else
                 if kind == "LiteralSpecConstantOpInteger"
