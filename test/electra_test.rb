@@ -99,6 +99,34 @@ class ElectraTest < Minitest::Test
     assert_equal 2, Electra::Binary.float_bits(3 * 2.0**-150)
   end
 
+  def test_narrow_integers_and_switch_literals_follow_their_type
+    source = <<~ASSEMBLY
+      %1 = OpTypeInt 8 1
+      %2 = OpConstant %1 -3
+      %3 = OpTypeInt 8 0
+      %4 = OpConstant %3 200
+      %5 = OpTypeInt 16 1
+      %6 = OpConstant %5 -3
+      %7 = OpTypeInt 32 1
+      %8 = OpConstant %7 9
+      %9 = OpTypeInt 64 1
+      %10 = OpConstant %9 9
+      OpSwitch %6 %20 -4 %21
+      OpSwitch %8 %20 -5 %21 7 %22
+      OpSwitch %10 %20 4294967296 %21 -7 %22
+    ASSEMBLY
+    binary = Electra.assemble(source)
+    instructions = Electra::Binary.read(binary)[1].map(&:last)
+    assert_equal [0xfffffffd, 200, 0xfffffffd], [1, 3, 5].map { |index| instructions[index].last }
+    assert_equal [6, 20, 0xfffffffc, 21], instructions[10]
+    assert_equal [8, 20, 0xfffffffb, 21, 7, 22], instructions[11]
+    assert_equal [10, 20, 0, 1, 21, 0xfffffff9, 0xffffffff, 22], instructions[12]
+    assert_equal source, Electra.disassemble(binary).lines.reject { |line| line.start_with?(";") }.join
+    assert_raises(Electra::Error) { Electra.assemble("%1 = OpTypeInt 8 0\n%2 = OpConstant %1 256\n") }
+    words = Electra.assemble("%1 = OpTypeInt 16 1\n%2 = OpConstant %1 -3\n").unpack("V*")
+    assert_raises(Electra::Error) { Electra.disassemble([*words[0...-1], 0xfffd].pack("V*")) }
+  end
+
   def test_invalid_binary_and_assembly_are_rejected
     good = Electra::ExampleShaders.triangle_fragment
     invalid = [nil, "", "not a binary", good.byteslice(0, 19), good + "x"]

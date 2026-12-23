@@ -99,7 +99,7 @@ module Electra
                 walk.call(definition[1].reject { |operand, _| ["IdResultType", "IdResult"].include?(operand) })
               elsif kind == "LiteralFloat" && !value.is_a?(Integer)
                 words << float_bits(Float(value))
-              elsif kind == "LiteralContextDependentNumber" && value.is_a?(Array)
+              elsif value.is_a?(Array) && (kind == "LiteralContextDependentNumber" || name == "OpSwitch")
                 words.concat(value.map { |item| word(item) })
               else
                 words << word(value)
@@ -142,7 +142,7 @@ module Electra
     def decode(opcode, words, bound:, types: {})
       name, schema = OPCODES.fetch(opcode)
       tokens, result = decode_operands(name, schema, words, bound:, types:)
-      record_type_declaration(types, name, words)
+      record_types(types, name, words)
       types[[:import, words[0]]] = unquote(tokens[0]) if name == "OpExtInstImport"
       [name, tokens, result]
     end
@@ -169,6 +169,8 @@ module Electra
               tokens << decode_string(take)
             elsif kind == "LiteralContextDependentNumber"
               tokens << decode_number(take, types[result_type])
+            elsif kind == "LiteralInteger" && name == "OpSwitch"
+              tokens << decode_number(take, types[types[:values]&.fetch(words[0], nil)])
             else
               number = take.call
               if category == "Id"
@@ -233,14 +235,19 @@ module Electra
     end
 
     def decode_number(take, type)
-      width = type ? type[1] : 32
-      raise Error, "unsupported scalar width #{width}" unless [16, 32, 64].include?(width)
+      kind, width, signedness = type || [:int, 32, 0]
+      raise Error, "unsupported scalar width #{width}" unless scalar_width?(kind, width)
       bits = take.call
       bits |= take.call << 32 if width == 64
-      return float_text(bits, width) if type && type[0] == :float
-      bits -= 1 << width if type && type[2] == 1 && bits[width - 1] == 1
+      return float_text(bits, width) if kind == :float && (bits >> width).zero?
+      word_width = [width, 32].max
+      bits -= 1 << word_width if signedness == 1 && bits[word_width - 1] == 1
+      raise Error, "literal does not fit its #{width}-bit type" unless kind == :int && literal_range(width, signedness).cover?(bits)
       bits.to_s
     end
+
+    def scalar_width?(kind, width) = [16, 32, 64].include?(width) || (kind == :int && width == 8)
+    def literal_range(width, signedness) = signedness == 1 ? -(1 << (width - 1))..(1 << (width - 1)) - 1 : 0..(1 << width) - 1
 
     def fetch_spec_opcode(number)
       definition = OPCODES[number] or raise Error, "unknown specialization opcode"
@@ -357,7 +364,7 @@ module Electra
     def encode_statement(tokens, line_number, types)
       name, tokens = parse_instruction(tokens, line_number)
       values, max_id = parse_operands(tokens)
-      record_type_declaration(types, name, values)
+      record_types(types, name, values)
       types[[:import, values[0]]] = values[1] if name == "OpExtInstImport"
       resolve_context_dependent_operands(name, tokens, values, types)
       [encode(name, values), max_id]
@@ -386,9 +393,11 @@ module Electra
       [values, max_id]
     end
 
-    def record_type_declaration(types, name, values)
+    # Later literals are read according to the type of the constant or of the switch selector.
+    def record_types(types, name, values)
       types[values[0]] = [:float, values[1]] if name == "OpTypeFloat"
       types[values[0]] = [:int, values[1], values[2]] if name == "OpTypeInt"
+      (types[:values] ||= {})[values[1]] = values[0] if INSTRUCTIONS.fetch(name)[1].dig(0, 0) == "IdResultType"
     end
 
     def resolve_context_dependent_operands(name, tokens, values, types)
@@ -398,6 +407,9 @@ module Electra
       if ["OpConstant", "OpSpecConstant"].include?(name)
         type = types[values[0]] or raise Error, "constant type must be declared first"
         values[2] = number_words(tokens[2], type)
+      end
+      if name == "OpSwitch" && (type = types[types[:values]&.fetch(values[0], nil)])
+        2.step(values.length - 1, 2) { |index| values[index] = number_words(tokens[index], type) }
       end
     end
 
@@ -441,8 +453,8 @@ module Electra
 
     # Encode context-dependent integer/float literal words for a scalar type.
     def number_words(token, type)
-      kind, width, = type
-      bits = kind == :float ? float_literal_bits(token, width) : integer_literal_bits(token, width)
+      kind, width, signedness = type
+      bits = kind == :float ? float_literal_bits(token, width) : integer_literal_bits(token, width, signedness)
       width <= 32 ? [bits] : [bits & 0xffffffff, bits >> 32]
     end
 
@@ -460,16 +472,19 @@ module Electra
       match[1] == "-" ? bits | (1 << (width - 1)) : bits
     end
 
-    def integer_literal_bits(token, width)
+    # Signed literals narrower than a word are sign-extended to fill it.
+    def integer_literal_bits(token, width, signedness)
+      raise Error, "assembly supports 8/16/32/64-bit integer constants" unless scalar_width?(:int, width)
       value = Integer(token, 0) rescue Integer(token, 10)
       raise Error, "integer constant outside #{width}-bit range" unless value.between?(-(1 << (width - 1)), (1 << width) - 1)
-      value & ((1 << width) - 1)
+      bits = value & ((1 << width) - 1)
+      signedness == 1 && width < 32 && bits[width - 1] == 1 ? bits | (0xffffffff >> width << width) : bits
     end
 
     private_class_method :encode_operands, :read_instructions, :decode_operands, :decode_string,
       :decode_number, :fetch_spec_opcode, :parse_header,
       :encode_statements, :encode_statement, :parse_instruction, :parse_operands,
-      :record_type_declaration, :resolve_context_dependent_operands, :parse_operand,
+      :scalar_width?, :literal_range, :record_types, :resolve_context_dependent_operands, :parse_operand,
       :float_literal_bits, :integer_literal_bits
   end
 end

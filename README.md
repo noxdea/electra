@@ -167,7 +167,7 @@ The opcode, enum, and GLSL.std.450 tables are derived from a pinned [Khronos SPI
 
 The typed DSL intentionally covers UI vertex and fragment shaders only. Compute, tessellation, geometry, subgroups, ray tracing, GLSL parsing, optimization, and GPU resource management are not implemented.
 
-The assembler and disassembler are not a general replacement for SPIRV-Tools. Nonnumeric ID names, other extended-instruction symbolic vocabularies, and context-dependent 64-bit `OpSwitch` literals are outside the supported round-trip surface. No binary is claimed valid merely because it can be disassembled; the Vulkan implementation and, during development, `spirv-val` check full shader semantics and GPU limits.
+The assembler and disassembler are not a general replacement for SPIRV-Tools. Nonnumeric ID names and other extended-instruction symbolic vocabularies are outside the supported round-trip surface. No binary is claimed valid merely because it can be disassembled; the Vulkan implementation and, during development, `spirv-val` check full shader semantics and GPU limits.
 
 Errors are reported as `Electra::Error`; discard a builder after a failed mutation. Module and function objects own mutable construction state, so use one builder per thread. Type and value records and generated grammar tables are frozen. Independent builders share no allocation counters or shader state.
 
