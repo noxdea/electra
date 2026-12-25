@@ -68,6 +68,7 @@ module Electra
     def sampled_image_2d: (?set: Integer, ?binding: Integer) -> Value
     def uniform_buffer: (*type_description types, ?set: Integer, ?binding: Integer, offsets: Array[Integer]) -> Value
     def push_constant: (*type_description types, offsets: Array[Integer]) -> Value
+    def reachable: (Value value) -> Value
     def member: (Value variable, Integer | Value index) -> Value
     def constant: (untyped item, ?type_description? type) -> Value
     def value: (untyped item, ?type_description? expected) -> Value

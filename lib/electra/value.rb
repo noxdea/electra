@@ -14,6 +14,7 @@ module Electra
     def to_i = id
     # @return [Value] loaded SSA value, or self for an existing SSA value
     def load
+      function&.reachable(self)
       return self unless storage
       function.result("OpLoad", type, id)
     end
@@ -22,6 +23,7 @@ module Electra
     # @return [self]
     def store(value)
       raise Error, "cannot store to #{storage || 'an SSA value'}" unless %i[Output Function Private].include?(storage)
+      function.reachable(self)
       item = function.value(value, type)
       function.emit("OpStore", id, item.id)
       self

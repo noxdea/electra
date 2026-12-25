@@ -213,4 +213,31 @@ class ElectraTest < Minitest::Test
     assert_raises(FrozenError) { Electra::INSTRUCTIONS.fetch("OpTypeFloat")[1] << ["bad", ""] }
     assert_raises(FrozenError) { Electra::OPERAND_KINDS.fetch("Capability")[1]["bad"] = [123, []] }
   end
+
+  def test_values_stay_in_the_branch_that_made_them
+    build = lambda do |no, &use|
+      Electra::Module.new.fragment_shader do |f|
+        input = f.input(:float, location: 0)
+        output = f.output(:vec4, location: 0)
+        made = nil
+        f.if_else(f.less_than(input, 0.5), ->(branch) { made = branch.splat(input); nil }, no && ->(branch) { no.call(branch, made) })
+        use&.call(output, made)
+      end
+    end
+
+    error = assert_raises(Electra::Error) { build.call(nil) { |output, made| output.store(made) } }
+    assert_match(/another branch/, error.message)
+    assert_raises(Electra::Error) { build.call(nil) { |_, made| made.component(:r) } }
+    assert_raises(Electra::Error) { build.call(->(branch, made) { branch.negate(made) }) }
+    build.call(->(branch, _) { branch.discard }) { |output, made| output.store(made) }
+  end
+
+  def test_forward_reference_instructions_keep_glsl_names
+    text = <<~SPIRV
+      %1 = OpExtInstImport "GLSL.std.450"
+      %2 = OpTypeFloat 32
+      %4 = OpExtInstWithForwardRefsKHR %2 %1 Sqrt %3
+    SPIRV
+    assert_includes Electra.disassemble(Electra.assemble(text)), "OpExtInstWithForwardRefsKHR %2 %1 Sqrt %3"
+  end
 end

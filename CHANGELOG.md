@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Raise an error when a value made in one branch of `if_else` is used where that branch does not lead. The shader was invalid without a warning.
+- Assemble the names of GLSL.std.450 instructions in `OpExtInstWithForwardRefsKHR`, which the disassembler writes.
+
 ## 0.1.2 — 2026-12-24
 
 - Add `dfdx`, `dfdy`, and `fwidth` for antialiased shapes.

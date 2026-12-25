@@ -24,6 +24,8 @@ module Electra
       @owner, @stage = owner, stage
       @interfaces = []
       @bindings = {}
+      @block_ids = []
+      @unreachable_ids = {}
       @finished = false
       @terminated = false
       @id = owner.reserve_id
@@ -67,6 +69,7 @@ module Electra
       raise Error, "expected a struct, array or matrix variable" unless variable.is_a?(Value) && variable.storage && %i[struct array matrix].include?(variable.type.kind)
       owner.identifier(variable)
       raise Error, "variable belongs to another function" unless variable.function.equal?(self)
+      reachable(variable)
       struct = variable.type.kind == :struct
       if index.is_a?(Value) && !struct
         type = variable.type.element
@@ -263,8 +266,11 @@ module Electra
       then_id, else_id, merge_id = 3.times.map { owner.reserve_id }
       emit("OpSelectionMerge", merge_id, :None)
       emit("OpBranchConditional", condition.id, then_id, else_id)
-      then_value, then_label, then_reachable = build_branch(then_id, merge_id) { yes.call(self) }
-      else_value, else_label, else_reachable = build_branch(else_id, merge_id) { no&.call(self) }
+      then_value, then_label, then_reachable, then_ids = build_branch(then_id, merge_id) { yes.call(self) }
+      else_value, else_label, else_reachable, else_ids = build_branch(else_id, merge_id) { no&.call(self) }
+      # When one side never arrives here, everything the other side made is available.
+      expose(then_ids) unless else_reachable
+      expose(else_ids) unless then_reachable
       start_block(merge_id)
       if then_reachable && else_reachable && then_value.is_a?(Value) && else_value.is_a?(Value)
         raise Error, "branch result types differ" unless then_value.type.id == else_value.type.id
@@ -324,6 +330,7 @@ module Electra
       type = owner.type(type)
       id = owner.reserve_id
       emit(opcode, type.id, id, *operands)
+      @block_ids << id
       Value.new(owner, self, type, id)
     end
 
@@ -339,16 +346,31 @@ module Electra
 
     def finished? = @finished
 
+    # Raise for a value made in a branch that does not lead to the current block.
+    # @return [Value]
+    def reachable(value)
+      raise Error, "value was made in another branch; return it from if_else instead" if @unreachable_ids.key?(value.id)
+      value
+    end
+
     private
 
     def build_branch(label_id, merge_id)
       start_block(label_id)
+      outer_ids, @block_ids = @block_ids, []
       branch_value = yield
       branch_label = @current_label
       reachable = !@terminated
       branch_value = value(branch_value) if reachable && branch_value.is_a?(Value)
       emit("OpBranch", merge_id) if reachable
-      [branch_value, branch_label, reachable]
+      branch_ids, @block_ids = @block_ids, outer_ids
+      branch_ids.each { |id| @unreachable_ids[id] = true }
+      [branch_value, branch_label, reachable, branch_ids]
+    end
+
+    def expose(ids)
+      ids.each { |id| @unreachable_ids.delete(id) }
+      @block_ids.concat(ids)
     end
 
     def start_block(id)

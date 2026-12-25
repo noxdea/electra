@@ -153,6 +153,8 @@ adjusted = f.if_else(f.less_than(alpha, 0.5),
 f.output(:vec4, location: 0).store(f.splat(adjusted))
 ```
 
+A value made inside a branch is available after `if_else` only when the other branch discards or returns. Anywhere else, using it raises `Electra::Error`; return the value from both callbacks instead.
+
 ### Uniform and push-constant layout
 
 Offsets and strides are explicit: the emitter does not guess a CPU/GPU ABI.

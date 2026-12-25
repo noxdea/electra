@@ -406,7 +406,7 @@ module Electra
     end
 
     def resolve_context_dependent_operands(name, tokens, values, types)
-      if name == "OpExtInst" && types[[:import, values[2]]] == "GLSL.std.450" && values[3].is_a?(String)
+      if %w[OpExtInst OpExtInstWithForwardRefsKHR].include?(name) && types[[:import, values[2]]] == "GLSL.std.450" && values[3].is_a?(String)
         values[3] = GLSL_INSTRUCTIONS.fetch(values[3]) { raise Error, "unknown GLSL instruction #{values[3]}" }
       end
       if ["OpConstant", "OpSpecConstant"].include?(name)
