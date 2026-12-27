@@ -2,5 +2,5 @@
 
 module Electra
   # Library semantic version (independent from SPIR-V module versions).
-  VERSION = "0.1.2"
+  VERSION = "0.1.3"
 end

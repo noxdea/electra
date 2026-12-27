@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 — 2026-12-28
 
 - Assemble names such as `%main`, which `spirv-dis` writes by default, and the former names of instructions and enumerants.
 - Read and write constants of the 4, 6, and 8-bit float formats and of bfloat16.
