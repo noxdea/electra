@@ -137,7 +137,7 @@ class ElectraTest < Minitest::Test
     end
     invalid << [0x07230203, 0x10000, 0, 3, 0, (3 << 16) | 5, 1, 0x41414141].pack("V*")
     invalid.each { |binary| assert_raises(Electra::Error) { Electra.disassemble(binary) } }
-    ["OpNoSuch", "%1 = OpTypeFloat", "%1 = OpTypeFloat 32 0 0", "OpCapability Nope", "%name = OpTypeVoid", "OpTypeVoid", "%1 = OpReturn", "; Bound: 1\n%1 = OpTypeVoid"].each do |source|
+    ["OpNoSuch", "%1 = OpTypeFloat", "%1 = OpTypeFloat 32 0 0", "OpCapability Nope", "%0 = OpTypeVoid", "%na-me = OpTypeVoid", "OpTypeVoid", "%1 = OpReturn", "; Bound: 1\n%1 = OpTypeVoid"].each do |source|
       assert_raises(Electra::Error) { Electra.assemble(source) }
     end
   end
@@ -239,5 +239,38 @@ class ElectraTest < Minitest::Test
       %4 = OpExtInstWithForwardRefsKHR %2 %1 Sqrt %3
     SPIRV
     assert_includes Electra.disassemble(Electra.assemble(text)), "OpExtInstWithForwardRefsKHR %2 %1 Sqrt %3"
+  end
+
+  def test_small_float_formats_keep_every_bit_pattern
+    values = {"8 Float8E4M3EXT" => [0x70, "0x1p+7"], "8 Float8E5M2EXT" => [0x7c, "0x1p+16"], "6 Float6E2M3EXT" => [0x1f, "0x1.ep+2"],
+              "6 Float6E3M2EXT" => [0x01, "0x1p-4"], "4 Float4E2M1EXT" => [0x0c, "-0x1p+1"], "16 BFloat16KHR" => [0x3f80, "0x1p+0"],
+              "8 Float8UnsignedE8M0EXT" => [0x80, "0x1p+1"], "8 MXInt8EXT" => [0xc0, "-0x1p+0"]}
+    values.each do |type, (bits, text)|
+      source = "%1 = OpTypeFloat #{type}\n%2 = OpConstant %1 "
+      assert_equal bits, Electra.assemble(source + text).unpack("V*").last, type
+      next if bits > 255
+
+      (0...(1 << type.to_i)).each do |pattern|
+        binary = Electra.assemble(source + text).then { |bytes| bytes.byteslice(0...-4) + [pattern].pack("V") }
+        assert_equal binary, Electra.assemble(Electra.disassemble(binary)), "#{type} #{pattern}"
+      end
+    end
+    ["6 Float6E2M3EXT", "8 MXInt8EXT", "8 Float8UnsignedE8M0EXT"].each do |type|
+      assert_raises(Electra::Error) { Electra.assemble("%1 = OpTypeFloat #{type}\n%2 = OpConstant %1 300") }
+    end
+    assert_equal 0x1f, Electra.assemble("%1 = OpTypeFloat 6 Float6E2M3EXT\n%2 = OpConstant %1 7.5").unpack("V*").last
+  end
+
+  def test_names_that_other_tools_write
+    text = <<~SPIRV
+      %ext = OpExtInstImport "SPV_AMD_shader_trinary_minmax"
+      OpName %2 "main"
+      OpDecorateStringGOOGLE %out_1 UserSemantic "x"
+      %float = OpTypeFloat 32
+      %5 = OpExtInst %float %ext FMin3AMD %out_1 %out_1 %out_1
+    SPIRV
+    lines = Electra.disassemble(Electra.assemble(text)).lines(chomp: true).reject { |line| line.start_with?(";") }
+    assert_equal ['%1 = OpExtInstImport "SPV_AMD_shader_trinary_minmax"', 'OpName %2 "main"', 'OpDecorateString %3 UserSemantic "x"',
+      "%4 = OpTypeFloat 32", "%5 = OpExtInst %4 %1 FMin3AMD %3 %3 %3"], lines
   end
 end

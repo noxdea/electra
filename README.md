@@ -32,7 +32,7 @@ Electra builds the small shaders a UI renderer needs directly from Ruby, without
 - Typed vertex and fragment shader DSL for UI renderers
 - Pure Ruby with no runtime gem dependencies
 - SPIR-V 1.0–1.6 binary emission
-- Numeric-ID assembler and disassembler with byte-for-byte round trips
+- Assembler and disassembler with byte-for-byte round trips
 - Explicit uniform, push-constant, array, and matrix layouts
 - Grammar tables derived from a pinned Khronos SPIRV-Headers revision
 
@@ -176,17 +176,17 @@ end
 
 ## Assembly and low-level API
 
-`Electra.disassemble(binary)` validates the header, instruction framing, operands, strings, and ID bounds. `Electra.assemble(text)` accepts numeric `%123` IDs and SPIR-V instruction syntax. Output from the disassembler round-trips byte-for-byte, preserving version, generator, bound, and endianness through header comments. Floating-point hexadecimal spelling preserves 16/32/64-bit constants, signed zero, and NaN payloads.
+`Electra.disassemble(binary)` validates the header, instruction framing, operands, strings, and ID bounds. `Electra.assemble(text)` accepts SPIR-V instruction syntax with numeric `%123` IDs and names such as `%main`, which get the lowest free numbers. Output from the disassembler round-trips byte-for-byte, preserving version, generator, bound, and endianness through header comments. Floating-point hexadecimal spelling preserves constants of every format from 4 to 64 bits, signed zero, and NaN payloads.
 
 For instructions outside the DSL, `mod.reserve_id` / `mod.ref(:label)` reserve forward IDs, and `mod.emit(section, "OpName", id, "name")` accepts grammar-order operands. Sections are emitted in specification order. Every reserved ID must be defined exactly once. The low-level API does not validate dominance, capability requirements, or storage-layout rules: run `spirv-val`.
 
-The opcode, enum, and GLSL.std.450 tables are derived from a pinned [Khronos SPIRV-Headers revision](https://github.com/KhronosGroup/SPIRV-Headers/tree/496543121ce6419f23d6fa5d7194ba66c36212d2/include/spirv/unified1).
+The opcode, enum, and extended-instruction tables are derived by `script/generate_grammar.rb` from a pinned [Khronos SPIRV-Headers revision](https://github.com/KhronosGroup/SPIRV-Headers/tree/ce4f29cd5a7b810166292fcf2bb0f7fb9918c60e/include/spirv/unified1).
 
 ### Supported scope and limits
 
 The typed DSL intentionally covers UI vertex and fragment shaders only. Compute, tessellation, geometry, subgroups, ray tracing, GLSL parsing, optimization, and GPU resource management are not implemented.
 
-The assembler and disassembler are not a general replacement for SPIRV-Tools. Nonnumeric ID names and other extended-instruction symbolic vocabularies are outside the supported round-trip surface. No binary is claimed valid merely because it can be disassembled; the Vulkan implementation and, during development, `spirv-val` check full shader semantics and GPU limits.
+The assembler and disassembler are not a general replacement for SPIRV-Tools. ID names are not kept, and the instructions of extended sets with literal operands, such as OpenCL.DebugInfo.100, are numbers. No binary is claimed valid merely because it can be disassembled; the Vulkan implementation and, during development, `spirv-val` check full shader semantics and GPU limits.
 
 Errors are reported as `Electra::Error`; discard a builder after a failed mutation. Module and function objects own mutable construction state, so use one builder per thread. Type and value records and generated grammar tables are frozen. Independent builders share no allocation counters or shader state.
 

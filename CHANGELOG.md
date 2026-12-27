@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Assemble names such as `%main`, which `spirv-dis` writes by default, and the former names of instructions and enumerants.
+- Read and write constants of the 4, 6, and 8-bit float formats and of bfloat16.
+- Name the instructions of OpenCL.std, NonSemantic.DebugPrintf, NonSemantic.Shader.DebugInfo.100, and the AMD sets.
+- Update the tables to SPIRV-Headers of December 2026, with 22 more instructions. One unknown instruction stopped the disassembly.
+- Write infinity and NaN as `spirv-dis` does.
 - Raise an error when a value made in one branch of `if_else` is used where that branch does not lead. The shader was invalid without a warning.
 - Assemble the names of GLSL.std.450 instructions in `OpExtInstWithForwardRefsKHR`, which the disassembler writes.
 

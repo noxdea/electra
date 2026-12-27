@@ -14,6 +14,13 @@ module Electra
     ENUMERANTS = OPERAND_KINDS.select { |_, (category, _)| %w[ValueEnum BitEnum].include?(category) }.transform_values do |_, entries|
       entries.each_with_object({}) { |(name, (number, parameters)), result| result[number] ||= [name, parameters].freeze }.freeze
     end.freeze
+    # Exponent and fraction bits by width and FPEncoding. Formats without infinity end the list.
+    FLOAT_FORMATS = {
+      [16, nil] => [5, 10], [32, nil] => [8, 23], [64, nil] => [11, 52], [16, 0] => [8, 7], [8, 4215] => [5, 2],
+      [8, 4214] => [4, 3, :finite], [6, 4223] => [2, 3, :finite], [6, 4224] => [3, 2, :finite], [4, 4225] => [2, 1, :finite]
+    }.freeze
+    # Numbers without the usual parts: a bare exponent, and an integer in 64ths.
+    EXPONENT_ONLY, FIXED_POINT = [[8, 4226], [8, 4227]].freeze
     module_function
 
     def word(value)
@@ -53,7 +60,7 @@ module Electra
       number = 0
       parameters = []
       names.each do |name|
-        entry = entries[name] or raise Error, "unknown #{kind} #{name}"
+        entry = entries[name] || entries[ENUMERANT_ALIASES.dig(kind, name)] or raise Error, "unknown #{kind} #{name}"
         number |= entry[0]
         parameters.concat(entry[1])
       end
@@ -97,7 +104,7 @@ module Electra
               if kind == "LiteralString"
                 words.concat(string_words(value))
               elsif kind == "LiteralSpecConstantOpInteger"
-                number = value.is_a?(Integer) ? value : INSTRUCTIONS.fetch("Op#{value.to_s.delete_prefix('Op')}") { raise Error, "unknown specialization opcode" }[0]
+                number = value.is_a?(Integer) ? value : INSTRUCTIONS.fetch(current_name("Op#{value.to_s.delete_prefix('Op')}")) { raise Error, "unknown specialization opcode" }[0]
                 words << word(number)
                 definition = fetch_spec_opcode(number)
                 walk.call(definition[1].reject { |operand, _| ["IdResultType", "IdResult"].include?(operand) })
@@ -204,8 +211,8 @@ module Electra
                   definition = fetch_spec_opcode(number)
                   tokens << definition[0].delete_prefix("Op")
                   walk.call(definition[1].reject { |operand, _| ["IdResultType", "IdResult"].include?(operand) })
-                elsif kind == "LiteralExtInstInteger" && types[[:import, words[2]]] == "GLSL.std.450"
-                  tokens << (GLSL_INSTRUCTIONS.key(number) || number.to_s)
+                elsif kind == "LiteralExtInstInteger"
+                  tokens << (EXTENDED_INSTRUCTIONS[types[[:import, words[2]]]]&.key(number) || number.to_s)
                 elsif kind == "LiteralFloat"
                   tokens << float_text(number, 32)
                 else
@@ -241,17 +248,19 @@ module Electra
 
     def decode_number(take, type)
       kind, width, signedness = type || [:int, 32, 0]
-      raise Error, "unsupported scalar width #{width}" unless scalar_width?(kind, width)
+      raise Error, "unsupported scalar width #{width}" unless kind == :float ? float_format?(width, signedness) : integer_width?(width)
       bits = take.call
       bits |= take.call << 32 if width == 64
-      return float_text(bits, width) if kind == :float && (bits >> width).zero?
+      return float_text(bits, width, signedness) if kind == :float && (bits >> width).zero?
       word_width = [width, 32].max
       bits -= 1 << word_width if signedness == 1 && bits[word_width - 1] == 1
       raise Error, "literal does not fit its #{width}-bit type" unless kind == :int && literal_range(width, signedness).cover?(bits)
       bits.to_s
     end
 
-    def scalar_width?(kind, width) = [16, 32, 64].include?(width) || (kind == :int && width == 8)
+    def float_format?(*format) = FLOAT_FORMATS.key?(format) || [EXPONENT_ONLY, FIXED_POINT].include?(format)
+    def integer_width?(width) = [8, 16, 32, 64].include?(width)
+    def current_name(instruction) = INSTRUCTION_ALIASES.fetch(instruction, instruction)
     def literal_range(width, signedness) = signedness == 1 ? -(1 << (width - 1))..(1 << (width - 1)) - 1 : 0..(1 << width) - 1
 
     def fetch_spec_opcode(number)
@@ -262,17 +271,20 @@ module Electra
 
     # SPIR-V's hexadecimal float syntax represents infinity/NaN with exponent
     # one above the finite range, retaining payload bits for exact round trips.
-    def float_text(bits, width)
-      exponent_bits, fraction_bits = {16 => [5, 10], 32 => [8, 23], 64 => [11, 52]}.fetch(width)
+    def float_text(bits, width, encoding = nil)
+      return format("0x1p%+d", bits - 127) if [width, encoding] == EXPONENT_ONLY
+      return format("%a", [bits].pack("C").unpack1("c") / 64.0) if [width, encoding] == FIXED_POINT
+      exponent_bits, fraction_bits = FLOAT_FORMATS.fetch([width, encoding])
       sign = bits[width - 1] == 1 ? "-" : ""
       exponent = (bits >> fraction_bits) & ((1 << exponent_bits) - 1)
       fraction = bits & ((1 << fraction_bits) - 1)
       if exponent == (1 << exponent_bits) - 1
         digits = (fraction_bits + 3) / 4
         mantissa = (fraction << (digits * 4 - fraction_bits)).to_s(16).rjust(digits, "0")
-        "#{sign}0x1.#{mantissa}p+#{1 << (exponent_bits - 1)}"
-      elsif width == 16
-        value = (exponent.zero? ? fraction : fraction + (1 << fraction_bits)) * 2.0**((exponent.zero? ? 1 : exponent) - 15 - fraction_bits)
+        "#{sign}0x1#{".#{mantissa}".sub(/\.?0*\z/, "")}p+#{1 << (exponent_bits - 1)}"
+      elsif width < 32
+        bias = (1 << (exponent_bits - 1)) - 1
+        value = (exponent.zero? ? fraction : fraction + (1 << fraction_bits)) * 2.0**((exponent.zero? ? 1 : exponent) - bias - fraction_bits)
         format("%a", sign.empty? ? value : -value)
       else
         value = [bits].pack(width == 32 ? "V" : "Q<").unpack1(width == 32 ? "e" : "E")
@@ -283,14 +295,20 @@ module Electra
     # Round-to-nearest, ties-to-even from Ruby's Float64. String#pack('e') on
     # some Ruby versions overflows just-above-FLT_MAX values prematurely,
     # including the nine-digit decimal spelling emitted by spirv-dis.
-    def float_bits(value, width = 32)
+    def float_bits(value, width = 32, encoding = nil)
+      if [EXPONENT_ONLY, FIXED_POINT].include?([width, encoding])
+        bits = (encoding == EXPONENT_ONLY.last ? Math.frexp(value).last + 126 : (value * 64).round) & 255 if value.finite?
+        return bits if bits && Float(float_text(bits, width, encoding)) == value
+        raise Error, "#{value} does not fit a #{width}-bit float"
+      end
       return [value.to_f].pack("E").unpack1("Q<") if width == 64
-      exponent_bits, fraction_bits = {16 => [5, 10], 32 => [8, 23]}.fetch(width)
+      exponent_bits, fraction_bits, finite = FLOAT_FORMATS.fetch([width, encoding])
       source = [value.to_f].pack("E").unpack1("Q<")
       sign = (source >> 63) << (width - 1)
       exponent = source >> 52 & 0x7ff
       fraction = source & ((1 << 52) - 1)
       exponent_max = (1 << exponent_bits) - 1
+      raise Error, "#{value} does not fit a #{width}-bit float" if finite && exponent - 1023 > 1 << (exponent_bits - 1)
       if exponent == 0x7ff
         payload = fraction >> (52 - fraction_bits)
         payload = 1 if fraction != 0 && payload.zero?
@@ -311,7 +329,8 @@ module Electra
         rounded >>= 1
         target_exponent += 1
       end
-      return sign | (exponent_max << fraction_bits) if target_exponent >= exponent_max
+      raise Error, "#{value} does not fit a #{width}-bit float" if finite && target_exponent > exponent_max
+      return sign | (exponent_max << fraction_bits) if target_exponent >= exponent_max && !finite
       sign | (target_exponent << fraction_bits) | (rounded & ((1 << fraction_bits) - 1))
     end
 
@@ -355,9 +374,10 @@ module Electra
     def encode_statements(statements)
       types = {}
       max_id = 0
+      ids = named_ids(statements)
       words = statements.each_with_object([]) do |(line_number, tokens), result|
         next if tokens.first.start_with?(";")
-        instruction, instruction_max_id = encode_statement(tokens, line_number, types)
+        instruction, instruction_max_id = encode_statement(tokens, line_number, types, ids)
         result.concat(instruction)
         max_id = [max_id, instruction_max_id].max
       rescue ArgumentError, TypeError => error
@@ -366,9 +386,19 @@ module Electra
       [words, max_id]
     end
 
-    def encode_statement(tokens, line_number, types)
+    # Gives each name like %main the lowest free number.
+    def named_ids(statements)
+      used = statements.flat_map(&:last).uniq.select { |token| token.match?(/\A%\w+\z/) }
+      numbers, names = used.partition { |token| token.match?(/\A%\d+\z/) }
+      return {} if names.empty?
+
+      taken = numbers.to_h { |token| [token.delete_prefix("%").to_i, true] }
+      names.zip((1..).lazy.reject { |id| taken[id] }.first(names.size)).to_h
+    end
+
+    def encode_statement(tokens, line_number, types, ids)
       name, tokens = parse_instruction(tokens, line_number)
-      values, max_id = parse_operands(tokens)
+      values, max_id = parse_operands(tokens, ids)
       record_types(types, name, values)
       types[[:import, values[0]]] = values[1] if name == "OpExtInstImport"
       resolve_context_dependent_operands(name, tokens, values, types)
@@ -377,6 +407,7 @@ module Electra
 
     def parse_instruction(tokens, line_number)
       result, name, operands = tokens[1] == "=" ? [tokens[0], tokens[2], tokens.drop(3)] : [nil, tokens[0], tokens.drop(1)]
+      name = current_name(name)
       definition = INSTRUCTIONS[name] or raise Error, "unknown instruction #{name} at line #{line_number}"
       result_index = definition[1].index { |kind, _| kind == "IdResult" }
       if result_index
@@ -388,10 +419,10 @@ module Electra
       [name, operands]
     end
 
-    def parse_operands(tokens)
+    def parse_operands(tokens, ids)
       max_id = 0
       values = tokens.map do |token|
-        value = parse_operand(token)
+        value = ids[token] || parse_operand(token)
         max_id = [max_id, value].max if token.start_with?("%")
         value
       end
@@ -400,14 +431,14 @@ module Electra
 
     # Later literals are read according to the type of the constant or of the switch selector.
     def record_types(types, name, values)
-      types[values[0]] = [:float, values[1]] if name == "OpTypeFloat"
+      types[values[0]] = [:float, values[1], values[2] && enum("FPEncoding", values[2]).first] if name == "OpTypeFloat"
       types[values[0]] = [:int, values[1], values[2]] if name == "OpTypeInt"
       (types[:values] ||= {})[values[1]] = values[0] if INSTRUCTIONS.fetch(name)[1].dig(0, 0) == "IdResultType"
     end
 
     def resolve_context_dependent_operands(name, tokens, values, types)
-      if %w[OpExtInst OpExtInstWithForwardRefsKHR].include?(name) && types[[:import, values[2]]] == "GLSL.std.450" && values[3].is_a?(String)
-        values[3] = GLSL_INSTRUCTIONS.fetch(values[3]) { raise Error, "unknown GLSL instruction #{values[3]}" }
+      if %w[OpExtInst OpExtInstWithForwardRefsKHR].include?(name) && values[3].is_a?(String) && (set = EXTENDED_INSTRUCTIONS[types[[:import, values[2]]]])
+        values[3] = set.fetch(values[3]) { raise Error, "unknown #{types[[:import, values[2]]]} instruction #{values[3]}" }
       end
       if ["OpConstant", "OpSpecConstant"].include?(name)
         type = types[values[0]] or raise Error, "constant type must be declared first"
@@ -420,7 +451,7 @@ module Electra
 
     def parse_operand(token)
       if token.start_with?("%")
-        raise Error, "only numeric ids are supported" unless token.match?(/\A%[1-9]\d*\z/)
+        raise Error, "invalid id #{token}" unless token.match?(/\A%[1-9]\d*\z/)
         token.delete_prefix("%").to_i
       elsif token.start_with?('"')
         unquote(token)
@@ -459,16 +490,16 @@ module Electra
     # Encode context-dependent integer/float literal words for a scalar type.
     def number_words(token, type)
       kind, width, signedness = type
-      bits = kind == :float ? float_literal_bits(token, width) : integer_literal_bits(token, width, signedness)
+      bits = kind == :float ? float_literal_bits(token, width, signedness) : integer_literal_bits(token, width, signedness)
       width <= 32 ? [bits] : [bits & 0xffffffff, bits >> 32]
     end
 
-    def float_literal_bits(token, width)
-      raise Error, "assembly supports 16/32/64-bit float constants" unless [16, 32, 64].include?(width)
-      exponent_bits, fraction_bits = {16 => [5, 10], 32 => [8, 23], 64 => [11, 52]}.fetch(width)
+    def float_literal_bits(token, width, encoding)
+      return float_bits(Float(token), width, encoding) if [EXPONENT_ONLY, FIXED_POINT].include?([width, encoding])
+      exponent_bits, fraction_bits = FLOAT_FORMATS.fetch([width, encoding]) { raise Error, "unsupported #{width}-bit float constant" }
       max_exponent = 1 << (exponent_bits - 1)
       match = token.match(/\A(-?)0x1(?:\.([\da-f]+))?p\+#{max_exponent}\z/i)
-      return float_bits(Float(token), width) unless match
+      return float_bits(Float(token), width, encoding) unless match
 
       digits = match[2] || "0"
       fraction = Integer(digits, 16) << fraction_bits
@@ -479,7 +510,7 @@ module Electra
 
     # Signed literals narrower than a word are sign-extended to fill it.
     def integer_literal_bits(token, width, signedness)
-      raise Error, "assembly supports 8/16/32/64-bit integer constants" unless scalar_width?(:int, width)
+      raise Error, "assembly supports 8/16/32/64-bit integer constants" unless integer_width?(width)
       value = Integer(token, 0) rescue Integer(token, 10)
       raise Error, "integer constant outside #{width}-bit range" unless value.between?(-(1 << (width - 1)), (1 << width) - 1)
       bits = value & ((1 << width) - 1)
@@ -488,8 +519,8 @@ module Electra
 
     private_class_method :encode_operands, :read_instructions, :decode_operands, :decode_string,
       :decode_number, :fetch_spec_opcode, :parse_header,
-      :encode_statements, :encode_statement, :parse_instruction, :parse_operands,
-      :scalar_width?, :literal_range, :record_types, :resolve_context_dependent_operands, :parse_operand,
+      :encode_statements, :named_ids, :encode_statement, :parse_instruction, :parse_operands,
+      :integer_width?, :current_name, :literal_range, :record_types, :resolve_context_dependent_operands, :parse_operand,
       :float_literal_bits, :integer_literal_bits
   end
 end
