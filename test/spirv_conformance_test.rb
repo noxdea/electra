@@ -94,6 +94,27 @@ class SPIRVConformanceTest < Minitest::Test
     validate(mod.to_binary)
   end
 
+  def test_loops_and_texture_size
+    mod = Electra::Module.new
+    mod.fragment_shader do |f|
+      uv = f.input(:vec2, location: 0)
+      count = f.input(:uint, location: 1, flat: true)
+      texture = f.sampled_image_2d
+      texel = f.div(1.0, f.convert(f.texture_size(texture), :vec2))
+      color, weight = f.repeat(count, [0, 0, 0, 0], 0.0) do |y, row, weights|
+        f.repeat(3, row, weights) do |x, sum, total|
+          offset = f.mul(f.construct(:vec2, f.convert(x, :float), f.convert(y, :float)), texel)
+          near = f.less_than(x, 2)
+          share = f.if_else(near, ->(branch) { branch.constant(1.0) }, ->(branch) { branch.constant(0.5) })
+          [f.add(sum, f.mul(f.sample(texture, f.add(uv, offset), lod: 0), share)), f.add(total, share)]
+        end
+      end
+      f.repeat(2) { |index| f.discard_if(f.equal(index, 7)) }
+      f.output(:vec4, location: 0).store(f.div(color, f.splat(weight)))
+    end
+    validate(mod.to_binary)
+  end
+
   def test_matrices_buffers_arrays_push_constants_and_glsl
     mod = Electra::Module.new
     mod.vertex_shader do |f|

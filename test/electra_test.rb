@@ -190,6 +190,28 @@ class ElectraTest < Minitest::Test
     end
   end
 
+  def test_loops_carry_values_and_reject_invalid_blocks
+    mod = Electra::Module.new
+    mod.vertex_shader do |f|
+      assert_nil f.repeat(2) { |index| f.add(index, 1) }
+      assert_equal :float, f.repeat(2, 1.0) { |_index, value| f.mul(value, 2.0) }.type.kind
+      assert_equal %i[int vector], f.repeat(f.constant(2, :uint), 0, [0, 0]) { |_, number, vector| [f.add(number, 1), f.sub(1.0, vector)] }.map { |value| value.type.kind }
+    end
+    assert_equal 3, Electra.disassemble(mod.to_binary).scan("OpLoopMerge").length
+
+    {
+      "int or uint" => ->(f) { f.repeat(1.0) { nil } },
+      "return 2 values" => ->(f) { f.repeat(1, 1, 2) { |_, one, _two| one } },
+      "type mismatch" => ->(f) { f.repeat(1, 1.0) { |index, _| index } },
+      "reach its end" => ->(f) { f.repeat(1) { f.return_void } },
+      "from the callback" => ->(f) { inner = nil; f.repeat(1) { |index| inner = f.add(index, 1); nil }; f.add(inner, 1) },
+      "sampled 2D image" => ->(f) { f.texture_size(f.constant(1)) }
+    }.each do |message, body|
+      error = assert_raises(Electra::Error) { Electra::Module.new.vertex_shader(&body) }
+      assert_includes error.message, message
+    end
+  end
+
   def test_deterministic_binary_mutation_fuzz
     original = Electra::ExampleShaders.text_fragment
     random = Random.new(3418)

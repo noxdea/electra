@@ -119,8 +119,8 @@ Types are structurally interned; constants are interned by type and exact bit pa
 | Comparison | `equal`, `not_equal`, `less_than`, `less_equal`, `greater_than`, `greater_equal` |
 | Boolean/selection | `logical_and`, `logical_or`, `logical_not`, `any`, `all`, `select(condition, yes, no)` |
 | Derivatives | `dfdx`, `dfdy`, `fwidth`; fragments only |
-| Texture | `sampled_image_2d(set:, binding:)`, `sample(texture, uv, lod: nil)`; explicit LOD required outside fragments |
-| Control flow | `if_else(condition, then_callback, else_callback = nil)`, `discard`, `discard_if`, `return_void` |
+| Texture | `sampled_image_2d(set:, binding:)`, `sample(texture, uv, lod: nil)`; explicit LOD required outside fragments; `texture_size(texture, lod: 0)` gives an `:ivec2` in texels |
+| Control flow | `repeat(count, *initial) { \|index, *values\| next_values }`, `if_else(condition, then_callback, else_callback = nil)`, `discard`, `discard_if`, `return_void` |
 | GLSL.std.450 | `ext(:clamp, value, lower, upper)`, plus min/max/abs/sign for float and integer operands, and round/trunc/floor/ceil/fract/radians/degrees/sin/cos/tan/asin/acos/atan/atan2/pow/exp/log/exp2/log2/sqrt/inverse_sqrt/mix/step/smoothstep/length/distance/cross/normalize/reflect |
 | Packed colors | `ext(:unpack_unorm4x8, value)` turns a `:uint` into a `:vec4` |
 
@@ -154,6 +154,19 @@ f.output(:vec4, location: 0).store(f.splat(adjusted))
 ```
 
 A value made inside a branch is available after `if_else` only when the other branch discards or returns. Anywhere else, using it raises `Electra::Error`; return the value from both callbacks instead.
+
+`repeat` runs its block with an index from zero and values that it carries from one run to the next. This blurs a texture horizontally:
+
+```ruby
+uv = f.input(:vec2, location: 0)
+texture = f.sampled_image_2d
+texel = f.div(1.0, f.convert(f.texture_size(texture), :vec2))
+sum = f.repeat(9, [0, 0, 0, 0]) do |index, total|
+  offset = f.construct(:vec2, f.sub(f.convert(index, :float), 4.0), 0.0)
+  f.add(total, f.sample(texture, f.add(uv, f.mul(offset, texel)), lod: 0))
+end
+f.output(:vec4, location: 0).store(f.div(sum, 9.0))
+```
 
 ### Uniform and push-constant layout
 

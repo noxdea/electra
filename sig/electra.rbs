@@ -75,6 +75,7 @@ module Electra
     def construct: (type_description description, *untyped items) -> Value
     def splat: (untyped item, ?Integer count) -> Value
     def sample: (Value texture, untyped uv, ?lod: untyped) -> Value
+    def texture_size: (Value texture, ?lod: untyped) -> Value
     def add: (untyped left, untyped right) -> Value
     def sub: (untyped left, untyped right) -> Value
     def div: (untyped left, untyped right) -> Value
@@ -100,6 +101,7 @@ module Electra
     def fwidth: (untyped item) -> Value
     def select: (untyped condition, untyped yes, untyped no) -> Value
     def if_else: (untyped condition, branch yes, ?branch? no) -> Value?
+    def repeat: (untyped count, *untyped initial) { (*Value) -> untyped } -> (Value | Array[Value])?
     def discard: () -> nil
     def discard_if: (untyped condition) -> nil
     def return_void: () -> nil

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add `repeat` for loops that carry values, as blurs need, and `texture_size`.
+- Accept a number on the left of a vector in arithmetic and comparisons, such as `f.sub(1.0, color)`.
+
 ## 0.1.3 — 2026-12-28
 
 - Assemble names such as `%main`, which `spirv-dis` writes by default, and the former names of instructions and enumerants.

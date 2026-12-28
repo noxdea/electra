@@ -146,6 +146,16 @@ module Electra
       end
     end
 
+    # @return [Value] ivec2 width and height of a mipmap level in texels
+    def texture_size(texture, lod: 0)
+      texture = value(texture)
+      raise Error, "expected a sampled 2D image" unless texture.type.kind == :sampled_image
+      lod = value(lod, :int)
+      owner.capability(:ImageQuery)
+      image = result("OpImage", [:image2d], texture.id)
+      result("OpImageQuerySizeLod", :ivec2, image.id, lod.id)
+    end
+
     # @return [Value] component-wise sum of matching numeric operands
     def add(left, right) = arithmetic(:add, left, right)
     # @return [Value] component-wise difference
@@ -281,6 +291,36 @@ module Electra
       end
     end
 
+    # Runs the block count times with the index and the carried values, which start as initial.
+    # The block returns their next values, as an Array when there are several.
+    # @param count [Integer, Value] an int or uint scalar
+    # @yieldparam index [Value] zero-based, of the type of count
+    # @return [Value, Array<Value>, nil] the values after the last run, in the same form
+    def repeat(count, *initial)
+      count = value(count)
+      raise Error, "repeat count must be an int or uint scalar" unless %i[int uint].include?(count.type.kind)
+      start = value(0, count.type)
+      initial = initial.map { |item| value(item) }
+      header_id, check_id, body_id, continue_id, merge_id = 5.times.map { owner.reserve_id }
+      next_ids = Array.new(initial.length + 1) { owner.reserve_id }
+      before = @current_label
+      emit("OpBranch", header_id)
+      start_block(header_id)
+      index, *values = [start, *initial].zip(next_ids).map { |item, next_id| result("OpPhi", item.type, item.id, before, next_id, continue_id) }
+      emit("OpLoopMerge", merge_id, continue_id, :None)
+      emit("OpBranch", check_id)
+      start_block(check_id)
+      emit("OpBranchConditional", less_than(index, count).id, body_id, merge_id)
+      following, _, reachable = build_branch(body_id, continue_id) { carried(yield(index, *values), values) }
+      raise Error, "a repeat block must reach its end" unless reachable
+      start_block(continue_id)
+      emit("OpIAdd", index.type.id, next_ids.first, index.id, value(1, index.type).id)
+      following.zip(next_ids.drop(1)) { |item, next_id| emit("OpCopyObject", item.type.id, next_id, item.id) }
+      emit("OpBranch", header_id)
+      start_block(merge_id)
+      values.length > 1 ? values : values.first
+    end
+
     def discard
       raise Error, "discard is fragment-only" unless stage == :Fragment
       emit("OpKill")
@@ -349,7 +389,7 @@ module Electra
     # Raise for a value made in a branch that does not lead to the current block.
     # @return [Value]
     def reachable(value)
-      raise Error, "value was made in another branch; return it from if_else instead" if @unreachable_ids.key?(value.id)
+      raise Error, "value was made in another branch; return it from the callback instead" if @unreachable_ids.key?(value.id)
       value
     end
 
@@ -366,6 +406,13 @@ module Electra
       branch_ids, @block_ids = @block_ids, outer_ids
       branch_ids.each { |id| @unreachable_ids[id] = true }
       [branch_value, branch_label, reachable, branch_ids]
+    end
+
+    def carried(following, values)
+      return if @terminated
+      following = values.length == 1 ? [following] : Array(following)
+      raise Error, "repeat block must return #{values.length} values" if values.any? && following.length != values.length
+      values.each_with_index.map { |item, index| value(following[index], item.type) }
     end
 
     def expose(ids)
@@ -411,9 +458,14 @@ module Electra
       Value.new(owner, self, type, id, storage)
     end
 
+    # A literal takes the type of the other operand.
+    def operands(left, right)
+      left = value(left, (right.type if right.is_a?(Value) && right.type.kind == :vector && !left.is_a?(Value)))
+      [left, value(right, left.type)]
+    end
+
     def arithmetic(operation, left, right)
-      left = value(left)
-      right = value(right, left.type)
+      left, right = operands(left, right)
       kind = left.type.scalar.kind
       raise Error, "arithmetic requires numeric scalars or vectors" unless %i[float int uint].include?(kind)
       codes = {add: %w[OpFAdd OpIAdd OpIAdd], sub: %w[OpFSub OpISub OpISub], mul: %w[OpFMul OpIMul OpIMul], div: %w[OpFDiv OpSDiv OpUDiv], mod: %w[OpFMod OpSMod OpUMod]}
@@ -421,8 +473,7 @@ module Electra
     end
 
     def compare(operation, left, right)
-      left = value(left)
-      right = value(right, left.type)
+      left, right = operands(left, right)
       kind = left.type.scalar.kind
       endings = {equal: "Equal", not_equal: "NotEqual", less_than: "LessThan", less_equal: "LessThanEqual", greater_than: "GreaterThan", greater_equal: "GreaterThanEqual"}
       prefix = case kind
@@ -452,8 +503,7 @@ module Electra
     end
 
     def logical(opcode, left, right)
-      left = value(left)
-      right = value(right, left.type)
+      left, right = operands(left, right)
       raise Error, "logical operation requires bool" unless left.type.scalar.kind == :bool
       result(opcode, left.type, left.id, right.id)
     end
