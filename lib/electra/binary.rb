@@ -46,13 +46,13 @@ module Electra
 
     def enum(kind, value)
       category, entries = OPERAND_KINDS.fetch(kind)
-      return [word(value), []] if value.is_a?(Integer) && !entries.values.any? { |entry| entry[0] == value }
       if value.is_a?(Integer)
         names = if category == "BitEnum" && value != 0
           entries.select { |_, (number, _)| number != 0 && (value & number) == number }.keys
         else
-          [entries.key(entries.values.find { |entry| entry[0] == value })]
+          entries.select { |_, (number, _)| number == value }.keys.first(1)
         end
+        return [word(value), []] if names.empty? || names.reduce(0) { |mask, name| mask | entries[name][0] } != value
       else
         names = value.to_s.split("|")
       end
@@ -108,8 +108,8 @@ module Electra
                 words << word(number)
                 definition = fetch_spec_opcode(number)
                 walk.call(definition[1].reject { |operand, _| ["IdResultType", "IdResult"].include?(operand) })
-              elsif kind == "LiteralFloat" && !value.is_a?(Integer)
-                words << float_bits(Float(value))
+              elsif kind == "LiteralFloat"
+                words << (value.is_a?(String) ? float_literal_bits(value, 32, nil) : float_bits(Float(value)))
               elsif value.is_a?(Array) && (kind == "LiteralContextDependentNumber" || name == "OpSwitch")
                 words.concat(value.map { |item| word(item) })
               else

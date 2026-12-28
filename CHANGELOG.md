@@ -4,6 +4,8 @@
 
 - Add `repeat` for loops that carry values, as blurs need, and `texture_size`.
 - Accept a number on the left of a vector in arithmetic and comparisons, such as `f.sub(1.0, color)`.
+- Accept a combined bit mask given as a number together with its parameters, such as `3, 16` for `Volatile|Aligned`.
+- Read a whole number such as `1` as a float where an operand is a float, as `spirv-dis` writes it.
 
 ## 0.1.3 — 2026-12-28
 
