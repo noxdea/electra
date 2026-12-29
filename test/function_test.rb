@@ -105,6 +105,8 @@ class FunctionTest < Minitest::Test
       struct = f.construct(mod.struct(:float, :vec2), 1.0, [2, 3])
       matrix = f.construct(:mat2, [1, 2], [3, 4])
       array = f.construct(mod.array(:int, 3), 1, 2, 3)
+      assert_error("type mismatch: expected float, got int") { f.construct(mod.struct(:float, :int), f.constant(1), 2) }
+      assert_equal [:bool, :bool], [true, false].map { |item| f.constant(item).type.kind }
       assert_error("wrong composite element count") { f.construct(:mat2, [1, 2]) }
       assert_error("wrong composite element count") { f.construct(mod.struct(:float, :vec2), 1.0) }
       assert_error("construct supports vectors, matrices, arrays and structs") { f.construct(:float, 1.0) }
